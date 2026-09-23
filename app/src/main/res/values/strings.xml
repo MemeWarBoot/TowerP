@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">TowerPulse</string>
+    <string name="cell_towers_title">Cell Towers</string>
+    <string name="connected_tower">Connected Tower</string>
+    <string name="nearby_provider_towers">Nearby Same-Provider Towers</string>
+    <string name="scan_towers">Scan Towers</string>
+    <string name="permission_rationale">TowerPulse needs location and phone state permissions to detect your currently connected cell tower and map nearby towers for your provider.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "TowerPulse",
+  "description": "Connected cell tower detector and interactive proximity map of nearby same-provider cellular towers with distance and directional navigation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
