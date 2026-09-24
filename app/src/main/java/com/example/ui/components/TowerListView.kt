@@ -30,16 +30,17 @@ import com.example.ui.theme.*
 fun TowerListView(
   connectedTower: CellTower?,
   nearbyTowers: List<CellTower>,
-  allTowers: List<CellTower>,
-  allProviders: List<Carrier>,
-  selectedProviderIds: Set<String>,
-  onToggleProvider: (String) -> Unit,
-  onSelectAllProviders: () -> Unit,
+  allTowers: List<CellTower> = emptyList(),
+  allProviders: List<Carrier> = Carrier.PRESETS,
+  selectedProviderIds: Set<String> = emptySet(),
+  onToggleProvider: (String) -> Unit = {},
+  onSelectAllProviders: () -> Unit = {},
   activeCarrier: Carrier,
   filterOnly5G: Boolean,
   onToggleFilter5G: () -> Unit,
   onSelectTower: (CellTower) -> Unit,
   onMoveCloser: (CellTower) -> Unit,
+  onLocateOnMap: ((CellTower) -> Unit)? = null,
   distanceUnit: DistanceUnit = DistanceUnit.METRIC,
   modifier: Modifier = Modifier
 ) {
@@ -77,18 +78,6 @@ fun TowerListView(
           onInspectClick = { onSelectTower(connectedTower) }
         )
       }
-    }
-
-    // Provider Multi-Select Filter Bar
-    item {
-      ProviderFilterBar(
-        allProviders = allProviders,
-        selectedProviderIds = selectedProviderIds,
-        allTowers = allTowers,
-        onToggleProvider = onToggleProvider,
-        onSelectAllProviders = onSelectAllProviders,
-        modifier = Modifier.fillMaxWidth()
-      )
     }
 
     // Filter and sort chips
@@ -143,7 +132,8 @@ fun TowerListView(
         connectedRsrp = connectedTower?.rsrpDbm ?: -100,
         distanceUnit = distanceUnit,
         onCardClick = { onSelectTower(tower) },
-        onMoveCloserClick = { onMoveCloser(tower) }
+        onMoveCloserClick = { onMoveCloser(tower) },
+        onLocateOnMapClick = if (onLocateOnMap != null) { { onLocateOnMap(tower) } } else null
       )
     }
 
@@ -159,7 +149,8 @@ private fun NearbyTowerCard(
   connectedRsrp: Int,
   distanceUnit: DistanceUnit = DistanceUnit.METRIC,
   onCardClick: () -> Unit,
-  onMoveCloserClick: () -> Unit
+  onMoveCloserClick: () -> Unit,
+  onLocateOnMapClick: (() -> Unit)? = null
 ) {
   val isCloserThanConnected = tower.rsrpDbm > connectedRsrp
   val carrierColor = when (tower.carrierId) {
@@ -208,16 +199,30 @@ private fun NearbyTowerCard(
           )
         }
 
-        Surface(
-          color = Color(tower.technology.badgeColorHex).copy(alpha = 0.15f),
-          shape = RoundedCornerShape(6.dp)
-        ) {
-          Text(
-            text = tower.technology.displayName,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color(tower.technology.badgeColorHex),
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-          )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          Surface(
+            color = Color(tower.technology.badgeColorHex).copy(alpha = 0.15f),
+            shape = RoundedCornerShape(6.dp)
+          ) {
+            Text(
+              text = tower.technology.displayName,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color(tower.technology.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
+
+          Surface(
+            color = Color(tower.locationSource.badgeColorHex).copy(alpha = 0.15f),
+            shape = RoundedCornerShape(6.dp)
+          ) {
+            Text(
+              text = tower.locationSource.shortLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+              color = Color(tower.locationSource.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
         }
       }
 
@@ -242,11 +247,19 @@ private fun NearbyTowerCard(
         ) {
           Column {
             Text("Distance", style = MaterialTheme.typography.labelSmall, color = TextMutedDark)
-            Text(
-              "${distanceUnit.formatDistance(tower.distanceMeters)} (${tower.cardinalDirection})",
-              style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-              color = TextPrimaryDark
-            )
+            if (tower.isLocationAvailable) {
+              Text(
+                "${distanceUnit.formatDistance(tower.distanceMeters)} (${tower.cardinalDirection})",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = TextPrimaryDark
+              )
+            } else {
+              Text(
+                "Unresolved",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = AmberWarning
+              )
+            }
           }
 
           Column {
@@ -299,18 +312,34 @@ private fun NearbyTowerCard(
           }
         }
 
-        FilledTonalButton(
-          onClick = onMoveCloserClick,
-          shape = RoundedCornerShape(8.dp),
-          colors = ButtonDefaults.filledTonalButtonColors(
-            containerColor = BlueRadar.copy(alpha = 0.25f),
-            contentColor = CyanNeon
-          ),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-        ) {
-          Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(14.dp))
-          Spacer(modifier = Modifier.width(4.dp))
-          Text("Move Closer", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          if (tower.isLocationAvailable && onLocateOnMapClick != null) {
+            OutlinedButton(
+              onClick = onLocateOnMapClick,
+              shape = RoundedCornerShape(8.dp),
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanNeon),
+              border = androidx.compose.foundation.BorderStroke(1.dp, TechDarkBorder),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+              Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(14.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Locate", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+            }
+          }
+
+          FilledTonalButton(
+            onClick = onMoveCloserClick,
+            shape = RoundedCornerShape(8.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+              containerColor = BlueRadar.copy(alpha = 0.25f),
+              contentColor = CyanNeon
+            ),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+          ) {
+            Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Move Closer", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+          }
         }
       }
     }

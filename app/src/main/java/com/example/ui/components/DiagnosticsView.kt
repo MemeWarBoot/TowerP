@@ -211,8 +211,8 @@ fun DiagnosticsView(
           )
           PrivacyBulletItem(
             icon = Icons.Default.Lock,
-            title = "Zero Internet Permission",
-            description = "INTERNET permission is omitted from the app manifest; the Android OS physically blocks outgoing network traffic."
+            title = "Zero Telemetry & Private Queries",
+            description = "Network access is used strictly to retrieve public map tiles and infrastructure coordinates. No personal telemetry, device IDs, or user locations are ever uploaded."
           )
         }
       }

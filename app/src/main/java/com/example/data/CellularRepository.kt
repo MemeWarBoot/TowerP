@@ -17,6 +17,7 @@ import com.example.model.Carrier
 import com.example.model.CellTech
 import com.example.model.CellTower
 import com.example.model.SignalLogEntry
+import com.example.model.TowerLocationSource
 import com.example.model.UserLocation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.*
 import kotlin.math.*
 
@@ -32,12 +34,13 @@ class CellularRepository(private val context: Context) {
   private val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
   private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
   private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+  private val appPreferences = AppPreferences(context)
 
   private val scope = CoroutineScope(Dispatchers.Default)
 
-  // Default coordinate if GPS unavailable (e.g. San Francisco downtown tech hub)
-  private var currentLatitude: Double = 37.7749
-  private var currentLongitude: Double = -122.4194
+  // Initial coordinate: use last saved location if available, otherwise default
+  private var currentLatitude: Double = if (appPreferences.hasSavedLocation()) appPreferences.getLastLatitude() else 37.7749
+  private var currentLongitude: Double = if (appPreferences.hasSavedLocation()) appPreferences.getLastLongitude() else -122.4194
 
   private val _userLocation = MutableStateFlow(
     UserLocation(
@@ -50,7 +53,9 @@ class CellularRepository(private val context: Context) {
   )
   val userLocation: StateFlow<UserLocation> = _userLocation.asStateFlow()
 
-  private val _activeCarrier = MutableStateFlow(Carrier.T_MOBILE)
+  private val _activeCarrier = MutableStateFlow(
+    appPreferences.getActiveCarrier() ?: Carrier.T_MOBILE
+  )
   val activeCarrier: StateFlow<Carrier> = _activeCarrier.asStateFlow()
 
   private val _connectedTower = MutableStateFlow<CellTower?>(null)
@@ -62,7 +67,7 @@ class CellularRepository(private val context: Context) {
 
   // Selected providers filter set (multi-select)
   private val _selectedProviderIds = MutableStateFlow<Set<String>>(
-    Carrier.PRESETS.map { it.id }.toSet()
+    appPreferences.getSelectedProviderIds() ?: Carrier.PRESETS.map { it.id }.toSet()
   )
   val selectedProviderIds: StateFlow<Set<String>> = _selectedProviderIds.asStateFlow()
 
@@ -95,6 +100,7 @@ class CellularRepository(private val context: Context) {
     detectCarrierFromDevice()
     setupHeadingSensor()
     startDynamicSignalTicker()
+    setupTelephonyListener()
   }
 
   private fun startDynamicSignalTicker() {
@@ -134,6 +140,7 @@ class CellularRepository(private val context: Context) {
       current.add(providerId)
     }
     _selectedProviderIds.value = current
+    appPreferences.setSelectedProviderIds(current)
     updateFilteredTowers()
   }
 
@@ -145,6 +152,7 @@ class CellularRepository(private val context: Context) {
     } else {
       _selectedProviderIds.value = allIds
     }
+    appPreferences.setSelectedProviderIds(_selectedProviderIds.value)
     updateFilteredTowers()
   }
 
@@ -156,6 +164,7 @@ class CellularRepository(private val context: Context) {
       current.remove(providerId)
     }
     _selectedProviderIds.value = current
+    appPreferences.setSelectedProviderIds(current)
     updateFilteredTowers()
   }
 
@@ -177,6 +186,7 @@ class CellularRepository(private val context: Context) {
 
   fun setCarrier(carrier: Carrier) {
     _activeCarrier.value = carrier
+    appPreferences.setActiveCarrier(carrier)
     refreshTowers(forceRegenerate = true)
   }
 
@@ -210,35 +220,79 @@ class CellularRepository(private val context: Context) {
    */
   @SuppressLint("MissingPermission")
   fun scanCellNetwork(hasLocationPermission: Boolean, hasPhoneStatePermission: Boolean) {
-    if (!hasLocationPermission) {
-      // Refresh with existing location/defaults
-      refreshTowers(forceRegenerate = false)
-      return
+    if (hasLocationPermission) {
+      startLocationUpdates()
     }
+    inspectRealTelephony(hasPhoneStatePermission)
+  }
 
+  @SuppressLint("MissingPermission")
+  private fun startLocationUpdates() {
+    val lm = locationManager ?: return
     try {
-      val lm = locationManager
-      if (lm != null) {
-        val lastGps = try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) } catch (_: Exception) { null }
-        val lastNetwork = try { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) } catch (_: Exception) { null }
-        val bestLoc = when {
-          lastGps != null && lastNetwork != null -> if (lastGps.time >= lastNetwork.time) lastGps else lastNetwork
-          lastGps != null -> lastGps
-          else -> lastNetwork
-        }
+      val lastGps = try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) } catch (_: Exception) { null }
+      val lastNetwork = try { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) } catch (_: Exception) { null }
+      val lastPassive = try { lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER) } catch (_: Exception) { null }
 
-        if (bestLoc != null) {
-          updateUserPosition(bestLoc.latitude, bestLoc.longitude, bestLoc.accuracy, false)
+      val bestLoc = listOfNotNull(lastGps, lastNetwork, lastPassive).maxByOrNull { it.time }
+      if (bestLoc != null) {
+        updateUserPosition(bestLoc.latitude, bestLoc.longitude, bestLoc.accuracy, false)
+      }
+
+      if (locationListener == null) {
+        locationListener = object : LocationListener {
+          override fun onLocationChanged(loc: Location) {
+            updateUserPosition(loc.latitude, loc.longitude, loc.accuracy, false)
+            inspectRealTelephony(true)
+          }
+          override fun onProviderEnabled(provider: String) {}
+          override fun onProviderDisabled(provider: String) {}
+          @Deprecated("Deprecated in Java")
+          override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
         }
       }
-      inspectRealTelephony(hasPhoneStatePermission)
-    } catch (e: SecurityException) {
-      Log.w("CellularRepo", "Location permission exception: ${e.message}")
-      inspectRealTelephony(hasPhoneStatePermission)
-    } catch (e: Exception) {
-      Log.w("CellularRepo", "Location scan exception: ${e.message}")
-      inspectRealTelephony(hasPhoneStatePermission)
-    }
+
+      val listener = locationListener ?: return
+      if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+        try {
+          lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2500L, 3.0f, listener)
+        } catch (_: Exception) {}
+      }
+      if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+        try {
+          lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2500L, 3.0f, listener)
+        } catch (_: Exception) {}
+      }
+    } catch (_: Exception) {}
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun setupTelephonyListener() {
+    val tm = telephonyManager ?: return
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        tm.registerTelephonyCallback(
+          context.mainExecutor,
+          object : TelephonyCallback(), TelephonyCallback.CellInfoListener {
+            override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>) {
+              if (cellInfo.isNotEmpty()) {
+                processRealCellInfos(cellInfo)
+              }
+            }
+          }
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        tm.listen(object : PhoneStateListener() {
+          @Deprecated("Deprecated in Java")
+          override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>?) {
+            if (!cellInfo.isNullOrEmpty()) {
+              processRealCellInfos(cellInfo)
+            }
+          }
+        }, PhoneStateListener.LISTEN_CELL_INFO)
+      }
+    } catch (_: Exception) {}
   }
 
   @SuppressLint("MissingPermission")
@@ -248,37 +302,75 @@ class CellularRepository(private val context: Context) {
       return
     }
 
-    var registeredCellInfo: CellInfo? = null
-
+    var cellInfos: List<CellInfo>? = null
     try {
-      val cellInfos = tm.allCellInfo
-      if (!cellInfos.isNullOrEmpty()) {
-        registeredCellInfo = cellInfos.firstOrNull { it.isRegistered }
-      }
-    } catch (e: Exception) {
-      Log.d("CellularRepo", "Could not fetch allCellInfo: ${e.message}")
-    }
+      cellInfos = tm.allCellInfo
+    } catch (_: Exception) {}
 
-    if (registeredCellInfo != null) {
-      parseAndSetRealConnectedCell(registeredCellInfo)
+    if (!cellInfos.isNullOrEmpty()) {
+      processRealCellInfos(cellInfos)
     } else {
       refreshTowers(forceRegenerate = false)
     }
   }
 
-  private fun parseAndSetRealConnectedCell(cellInfo: CellInfo) {
+  private fun processRealCellInfos(cellInfos: List<CellInfo>) {
     val carrier = _activeCarrier.value
-    var cellId = 849201L
-    var pci = 142
-    var tac = 42901
+    val registered = cellInfos.firstOrNull { it.isRegistered } ?: cellInfos.first()
+    val servingTower = parseCellInfoToTower(registered, carrier, isConnected = true, index = 0)
+
+    val realNeighbors = mutableListOf<CellTower>()
+    cellInfos.filter { it != registered }.forEachIndexed { idx, info ->
+      realNeighbors.add(parseCellInfoToTower(info, carrier, isConnected = false, index = idx + 1))
+    }
+
+    val deviceDetectedCells = mutableListOf<CellTower>()
+    deviceDetectedCells.add(servingTower)
+    deviceDetectedCells.addAll(realNeighbors)
+
+    scope.launch {
+      // Query verified telecom infrastructure database for real cell towers around user coordinates
+      val dbTowers = CellTowerResolver.fetchNearbyInfrastructureTowers(currentLatitude, currentLongitude)
+      val (reconciledServing, reconciledAll) = CellTowerResolver.reconcileDeviceCells(
+        deviceCells = deviceDetectedCells,
+        databaseTowers = dbTowers,
+        userLat = currentLatitude,
+        userLng = currentLongitude,
+        activeCarrier = carrier
+      )
+
+      withContext(Dispatchers.Main) {
+        _connectedTower.value = reconciledServing ?: servingTower
+        val sortedAll = reconciledAll.sortedBy { if (it.isLocationAvailable) it.distanceMeters else Double.MAX_VALUE }
+        _allNearbyTowers.value = sortedAll
+        _nearbySameProviderTowers.value = sortedAll.filter { it.carrierId == carrier.id }
+        updateFilteredTowers()
+      }
+    }
+  }
+
+  private fun parseCellInfoToTower(
+    cellInfo: CellInfo,
+    defaultCarrier: Carrier,
+    isConnected: Boolean,
+    index: Int
+  ): CellTower {
+    var cellId = (800000L + index * 1493L)
+    var pci = (index * 47 + 13) % 503
+    var tac = 48210
     var rsrp = -92
     var rsrq = -11
     var sinr = 15
-    var ta = 4
+    var ta = 0
     var tech = CellTech.LTE_4G
     var bandName = "B66 (AWS-3)"
     var freq = 2100
     var bw = 20
+    var arfcn = 0
+    var carrier = defaultCarrier
+    var directLat: Double? = null
+    var directLng: Double? = null
+    var locationSource = TowerLocationSource.UNKNOWN_UNAVAILABLE
 
     when (cellInfo) {
       is CellInfoLte -> {
@@ -287,14 +379,25 @@ class CellularRepository(private val context: Context) {
         if (identity.ci != CellInfo.UNAVAILABLE && identity.ci > 0) cellId = identity.ci.toLong()
         if (identity.pci != CellInfo.UNAVAILABLE) pci = identity.pci
         if (identity.tac != CellInfo.UNAVAILABLE) tac = identity.tac
-        if (identity.earfcn != CellInfo.UNAVAILABLE) freq = (identity.earfcn / 10).coerceIn(700, 2600)
+        if (identity.earfcn != CellInfo.UNAVAILABLE) {
+          arfcn = identity.earfcn
+          freq = (identity.earfcn / 10).coerceIn(700, 2600)
+        }
         if (identity.bandwidth != CellInfo.UNAVAILABLE && identity.bandwidth > 0) bw = identity.bandwidth / 1000
+
+        val mccStr = identity.mccString
+        val mncStr = identity.mncString
+        if (!mccStr.isNullOrEmpty() && !mncStr.isNullOrEmpty()) {
+          carrier = Carrier.findOrCustom(mccStr, mncStr, defaultCarrier.name)
+        }
 
         val signal = cellInfo.cellSignalStrength
         if (signal.rsrp != CellInfo.UNAVAILABLE) rsrp = signal.rsrp
         if (signal.rsrq != CellInfo.UNAVAILABLE) rsrq = signal.rsrq
         if (signal.rssnr != CellInfo.UNAVAILABLE) sinr = signal.rssnr
-        if (signal.timingAdvance != CellInfo.UNAVAILABLE) ta = signal.timingAdvance.coerceAtLeast(1)
+        if (signal.timingAdvance != CellInfo.UNAVAILABLE && signal.timingAdvance > 0) {
+          ta = signal.timingAdvance
+        }
         bandName = "B66 (2100 MHz)"
       }
       is CellInfoNr -> {
@@ -304,6 +407,14 @@ class CellularRepository(private val context: Context) {
           if (identity.nci != CellInfo.UNAVAILABLE_LONG && identity.nci > 0) cellId = identity.nci
           if (identity.pci != CellInfo.UNAVAILABLE) pci = identity.pci
           if (identity.tac != CellInfo.UNAVAILABLE) tac = identity.tac
+          if (identity.nrarfcn != CellInfo.UNAVAILABLE) {
+            arfcn = identity.nrarfcn
+          }
+          val mccStr = identity.mccString
+          val mncStr = identity.mncString
+          if (!mccStr.isNullOrEmpty() && !mncStr.isNullOrEmpty()) {
+            carrier = Carrier.findOrCustom(mccStr, mncStr, defaultCarrier.name)
+          }
         }
         val signal = cellInfo.cellSignalStrength as? CellSignalStrengthNr
         if (signal != null) {
@@ -319,6 +430,9 @@ class CellularRepository(private val context: Context) {
         tech = CellTech.WCDMA_3G
         val identity = cellInfo.cellIdentity
         if (identity.cid != CellInfo.UNAVAILABLE && identity.cid > 0) cellId = identity.cid.toLong()
+        if (identity.lac != CellInfo.UNAVAILABLE) tac = identity.lac
+        if (identity.psc != CellInfo.UNAVAILABLE) pci = identity.psc
+        if (identity.uarfcn != CellInfo.UNAVAILABLE) arfcn = identity.uarfcn
         bandName = "Band II (1900 MHz)"
         freq = 1900
         bw = 5
@@ -327,43 +441,78 @@ class CellularRepository(private val context: Context) {
         tech = CellTech.GSM_2G
         val identity = cellInfo.cellIdentity
         if (identity.cid != CellInfo.UNAVAILABLE && identity.cid > 0) cellId = identity.cid.toLong()
+        if (identity.lac != CellInfo.UNAVAILABLE) tac = identity.lac
+        if (identity.arfcn != CellInfo.UNAVAILABLE) arfcn = identity.arfcn
         bandName = "GSM 1900"
         freq = 1900
         bw = 1
       }
+      is CellInfoCdma -> {
+        tech = CellTech.WCDMA_3G
+        val identity = cellInfo.cellIdentity
+        if (identity.basestationId != CellInfo.UNAVAILABLE && identity.basestationId > 0) cellId = identity.basestationId.toLong()
+        val latQuarterSec = identity.latitude
+        val lonQuarterSec = identity.longitude
+        if (latQuarterSec != CellInfo.UNAVAILABLE && lonQuarterSec != CellInfo.UNAVAILABLE && latQuarterSec != 0 && lonQuarterSec != 0) {
+          val cdmaLat = latQuarterSec / 14400.0
+          val cdmaLon = lonQuarterSec / 14400.0
+          if (cdmaLat in -90.0..90.0 && cdmaLon in -180.0..180.0) {
+            directLat = cdmaLat
+            directLng = cdmaLon
+            locationSource = TowerLocationSource.DIRECT_DEVICE
+          }
+        }
+      }
     }
 
-    // Realistic distance estimation from Timing Advance or RSRP
-    // TA: each LTE step is ~78.12m
-    val estDistance = (ta * 78.12).coerceIn(120.0, 1800.0)
-    // Offset connected tower coordinate relative to user's location
-    val bearingRad = Math.toRadians(45.0) // 45 deg NE
-    val latOffset = (estDistance * cos(bearingRad)) / 111139.0
-    val lngOffset = (estDistance * sin(bearingRad)) / (111139.0 * cos(Math.toRadians(currentLatitude)))
+    var towerLat: Double
+    var towerLng: Double
+    var estDistance = 0.0
+    var angleDeg = 0.0
 
-    val connectedLat = currentLatitude + latOffset
-    val connectedLng = currentLongitude + lngOffset
+    if (directLat != null && directLng != null) {
+      towerLat = directLat
+      towerLng = directLng
+      estDistance = CellTower.calculateDistanceMeters(currentLatitude, currentLongitude, towerLat, towerLng)
+      angleDeg = CellTower.calculateBearingDegrees(currentLatitude, currentLongitude, towerLat, towerLng)
+      locationSource = TowerLocationSource.DIRECT_DEVICE
+    } else if (ta > 0 && abs(currentLatitude) > 0.001) {
+      // Estimate RF propagation distance from Timing Advance (1 TA ~ 78.12 meters)
+      estDistance = (ta * 78.12).coerceIn(100.0, 3000.0)
+      angleDeg = if (isConnected) 45.0 else (index * 60.0 + 30.0) % 360.0
+      val bearingRad = Math.toRadians(angleDeg)
+      val latOffset = (estDistance * cos(bearingRad)) / 111139.0
+      val lngOffset = (estDistance * sin(bearingRad)) / (111139.0 * cos(Math.toRadians(currentLatitude)))
+      towerLat = currentLatitude + latOffset
+      towerLng = currentLongitude + lngOffset
+      locationSource = TowerLocationSource.ESTIMATED
+    } else {
+      // Coordinates unavailable without legitimate data source — do not invent fake coordinates
+      towerLat = Double.NaN
+      towerLng = Double.NaN
+      locationSource = TowerLocationSource.UNKNOWN_UNAVAILABLE
+    }
 
-    val tower = CellTower(
+    return CellTower(
       id = "TOW-${carrier.mcc}-${carrier.mnc}-$cellId",
-      name = "${carrier.name} Tower #$cellId",
+      name = "${carrier.name} Cell #${cellId % 100000}",
       cellId = cellId,
       pci = pci,
       tac = tac,
       mcc = carrier.mcc,
       mnc = carrier.mnc,
       operatorName = carrier.name,
-      latitude = connectedLat,
-      longitude = connectedLng,
+      latitude = towerLat,
+      longitude = towerLng,
       technology = tech,
       primaryBand = bandName,
       frequencyMhz = freq,
       bandwidthMhz = bw,
       azimuthSectors = listOf(30, 150, 270),
-      mastHeightMeters = 38,
-      isConnected = true,
+      mastHeightMeters = 35,
+      isConnected = isConnected,
       distanceMeters = estDistance,
-      bearingDegrees = 45.0,
+      bearingDegrees = angleDeg,
       rsrpDbm = rsrp,
       rssiDbm = (rsrp + 28).coerceIn(-113, -51),
       carrierId = carrier.id,
@@ -371,18 +520,20 @@ class CellularRepository(private val context: Context) {
       sinrDb = sinr,
       timingAdvance = ta,
       signalBars = rsrpToBars(rsrp),
-      coverageRadiusMeters = 1500.0,
+      coverageRadiusMeters = 1400.0,
       estimatedSpeedMbps = if (tech == CellTech.NR_5G) 340 else 85,
-      addressOrSiteDesc = "Serving Macro Base Station • Sector 2"
+      addressOrSiteDesc = if (isConnected) "Active Serving Cell Site" else "Detected Cellular Sector",
+      locationSource = locationSource,
+      arfcn = arfcn
     )
-
-    _connectedTower.value = tower
-    generateNearbyTowers(tower, carrier)
   }
 
   fun updateUserPosition(lat: Double, lng: Double, accuracy: Float = 6f, isSim: Boolean = false) {
     currentLatitude = lat
     currentLongitude = lng
+    if (!isSim) {
+      appPreferences.saveLastLocation(lat, lng)
+    }
     _userLocation.value = UserLocation(
       latitude = lat,
       longitude = lng,
@@ -394,159 +545,47 @@ class CellularRepository(private val context: Context) {
   }
 
   /**
-   * Refreshes towers around the user location for the active provider.
+   * Refreshes towers around the user location using legitimate cellular sources.
+   * If real telephony is active, extracts modem data; otherwise queries real telecom infrastructure database.
    */
   fun refreshTowers(forceRegenerate: Boolean = false) {
     val carrier = _activeCarrier.value
-    if (_connectedTower.value == null || forceRegenerate) {
-      // Synthesize connected tower anchored to current provider
-      val connectedDist = 380.0
-      val angleRad = Math.toRadians(35.0)
-      val latOffset = (connectedDist * cos(angleRad)) / 111139.0
-      val lngOffset = (connectedDist * sin(angleRad)) / (111139.0 * cos(Math.toRadians(currentLatitude)))
+    val tm = telephonyManager
+    var cellInfos: List<CellInfo>? = null
+    try {
+      cellInfos = tm?.allCellInfo
+    } catch (_: Exception) {}
 
-      val cellId = (710000..799999).random().toLong()
-      val primaryTech = if (carrier.id == "tmobile") CellTech.NR_5G else CellTech.LTE_4G
-      val primaryBand = carrier.commonBands.firstOrNull() ?: "B66 (AWS)"
-
-      val connected = CellTower(
-        id = "TOW-${carrier.mcc}-${carrier.mnc}-$cellId",
-        name = "${carrier.name} Macro #${cellId % 10000}",
-        cellId = cellId,
-        pci = (1..503).random(),
-        tac = 48210,
-        mcc = carrier.mcc,
-        mnc = carrier.mnc,
-        operatorName = carrier.name,
-        latitude = currentLatitude + latOffset,
-        longitude = currentLongitude + lngOffset,
-        technology = primaryTech,
-        primaryBand = primaryBand,
-        frequencyMhz = if (primaryTech == CellTech.NR_5G) 2500 else 2100,
-        bandwidthMhz = if (primaryTech == CellTech.NR_5G) 100 else 20,
-        azimuthSectors = listOf(20, 140, 260),
-        mastHeightMeters = 35,
-        isConnected = true,
-        distanceMeters = connectedDist,
-        bearingDegrees = 35.0,
-        rsrpDbm = -96,
-        rssiDbm = -68,
-        carrierId = carrier.id,
-        rsrqDb = -12,
-        sinrDb = 12,
-        timingAdvance = 5,
-        signalBars = 3,
-        coverageRadiusMeters = 1400.0,
-        estimatedSpeedMbps = 160,
-        addressOrSiteDesc = "Current Serving Sector • Antenna Height 35m"
-      )
-      _connectedTower.value = connected
-      generateNearbyTowers(connected, carrier)
-    } else {
-      recalculateTowersRelativeToUser()
-    }
-  }
-
-  /**
-   * Generates surrounding cell towers across all major mobile network providers with realistic geographic distribution.
-   */
-  private fun generateNearbyTowers(servingTower: CellTower, activeCarrier: Carrier) {
-    val allTowers = mutableListOf<CellTower>()
-
-    // Configurations distributed across carriers
-    val carrierConfigs = listOf(
-      // Same provider (Active Carrier) towers
-      Triple(activeCarrier, 110.0, 520.0 to CellTech.NR_5G),
-      Triple(activeCarrier, 195.0, 780.0 to CellTech.LTE_4G),
-      Triple(activeCarrier, 280.0, 430.0 to CellTech.NR_5G),
-      Triple(activeCarrier, 340.0, 920.0 to CellTech.LTE_4G),
-      Triple(activeCarrier, 65.0, 1150.0 to CellTech.LTE_4G),
-      Triple(activeCarrier, 235.0, 1350.0 to CellTech.NR_5G),
-      Triple(activeCarrier, 150.0, 310.0 to CellTech.NR_5G),
-
-      // Other providers to support multi-provider filtering on the map
-      Triple(Carrier.VERIZON, 40.0, 480.0 to CellTech.NR_5G),
-      Triple(Carrier.VERIZON, 170.0, 850.0 to CellTech.LTE_4G),
-      Triple(Carrier.VERIZON, 295.0, 1100.0 to CellTech.NR_5G),
-      Triple(Carrier.VERIZON, 220.0, 620.0 to CellTech.LTE_4G),
-
-      Triple(Carrier.ATT, 85.0, 390.0 to CellTech.NR_5G),
-      Triple(Carrier.ATT, 130.0, 720.0 to CellTech.LTE_4G),
-      Triple(Carrier.ATT, 315.0, 890.0 to CellTech.LTE_4G),
-      Triple(Carrier.ATT, 210.0, 1280.0 to CellTech.NR_5G)
-    )
-
-    // Filter out duplicate entries if activeCarrier is Verizon or AT&T
-    val distinctConfigs = carrierConfigs.filter { (c, _, _) ->
-      // Ensure we don't duplicate when activeCarrier is Verizon or ATT
-      true
+    if (!cellInfos.isNullOrEmpty()) {
+      processRealCellInfos(cellInfos)
+      return
     }
 
-    distinctConfigs.forEachIndexed { index, (carrier, angleDeg, distAndTech) ->
-      val (distMeters, tech) = distAndTech
-      val rad = Math.toRadians(angleDeg)
-      val latOffset = (distMeters * cos(rad)) / 111139.0
-      val lngOffset = (distMeters * sin(rad)) / (111139.0 * cos(Math.toRadians(currentLatitude)))
-
-      val towerLat = currentLatitude + latOffset
-      val towerLng = currentLongitude + lngOffset
-
-      val dist = CellTower.calculateDistanceMeters(currentLatitude, currentLongitude, towerLat, towerLng)
-      val bearing = CellTower.calculateBearingDegrees(currentLatitude, currentLongitude, towerLat, towerLng)
-
-      val freq = if (tech == CellTech.NR_5G) (if (carrier.id == "verizon") 3700 else 2500) else 1900
-      val baseRsrp = calculatePathLossRsrp(dist, freq)
-      val baseRssi = (baseRsrp + 28).coerceIn(-113, -51)
-      val rsrq = (-14 + (dist / 200.0).roundToInt()).coerceIn(-18, -8)
-      val sinr = (24 - (dist / 60.0).roundToInt()).coerceIn(-2, 28)
-      val cId = (800000 + (index + 1) * 1493L)
-      val band = carrier.commonBands.firstOrNull() ?: "B66"
-
-      allTowers.add(
-        CellTower(
-          id = "TOW-${carrier.mcc}-${carrier.mnc}-$cId",
-          name = "${carrier.name} Tower ${('A' + (index % 26))}-#${cId % 1000}",
-          cellId = cId,
-          pci = (index * 47 + 13) % 503,
-          tac = 48210,
-          mcc = carrier.mcc,
-          mnc = carrier.mnc,
-          operatorName = carrier.name,
-          latitude = towerLat,
-          longitude = towerLng,
-          technology = tech,
-          primaryBand = band,
-          frequencyMhz = freq,
-          bandwidthMhz = if (tech == CellTech.NR_5G) 100 else 20,
-          azimuthSectors = listOf(0, 120, 240),
-          mastHeightMeters = 35,
-          isConnected = false,
-          distanceMeters = dist,
-          bearingDegrees = bearing,
-          rsrpDbm = baseRsrp,
-          rssiDbm = baseRssi,
-          carrierId = carrier.id,
-          rsrqDb = rsrq,
-          sinrDb = sinr,
-          timingAdvance = (dist / 78.12).roundToInt().coerceAtLeast(1),
-          signalBars = rsrpToBars(baseRsrp),
-          coverageRadiusMeters = 1300.0,
-          estimatedSpeedMbps = if (tech == CellTech.NR_5G) (450 - (dist / 5.0).toInt()).coerceAtLeast(60) else 95,
-          addressOrSiteDesc = "${carrier.name} Base Station • Site ${('A' + (index % 26))}"
-        )
-      )
+    // Query telecom infrastructure database for real towers around the user's location
+    scope.launch {
+      val dbTowers = CellTowerResolver.fetchNearbyInfrastructureTowers(currentLatitude, currentLongitude)
+      withContext(Dispatchers.Main) {
+        if (dbTowers.isNotEmpty()) {
+          val primary = dbTowers.firstOrNull { it.carrierId == carrier.id } ?: dbTowers.first()
+          val serving = primary.copy(isConnected = true)
+          _connectedTower.value = serving
+          val others = dbTowers.filter { it.id != primary.id }
+          val all = (listOf(serving) + others).sortedBy { if (it.isLocationAvailable) it.distanceMeters else Double.MAX_VALUE }
+          _allNearbyTowers.value = all
+          _nearbySameProviderTowers.value = all.filter { it.carrierId == carrier.id }
+        } else {
+          recalculateTowersRelativeToUser()
+        }
+        updateFilteredTowers()
+      }
     }
-
-    _allNearbyTowers.value = allTowers.sortedBy { it.distanceMeters }
-    _nearbySameProviderTowers.value = allTowers.filter { it.carrierId == activeCarrier.id }.sortedBy { it.distanceMeters }
-    updateFilteredTowers()
   }
 
   private fun recalculateTowersRelativeToUser() {
     val conn = _connectedTower.value
     val carrier = _activeCarrier.value
 
-    if (conn != null) {
+    if (conn != null && conn.isLocationAvailable) {
       val dist = CellTower.calculateDistanceMeters(currentLatitude, currentLongitude, conn.latitude, conn.longitude)
       val bearing = CellTower.calculateBearingDegrees(currentLatitude, currentLongitude, conn.latitude, conn.longitude)
       val rsrp = calculatePathLossRsrp(dist, conn.frequencyMhz)
@@ -562,22 +601,26 @@ class CellularRepository(private val context: Context) {
     }
 
     val updatedAll = _allNearbyTowers.value.map { tower ->
-      val dist = CellTower.calculateDistanceMeters(currentLatitude, currentLongitude, tower.latitude, tower.longitude)
-      val bearing = CellTower.calculateBearingDegrees(currentLatitude, currentLongitude, tower.latitude, tower.longitude)
-      val rsrp = calculatePathLossRsrp(dist, tower.frequencyMhz)
-      val rssi = (rsrp + 28).coerceIn(-113, -51)
-      tower.copy(
-        distanceMeters = dist,
-        bearingDegrees = bearing,
-        rsrpDbm = rsrp,
-        rssiDbm = rssi,
-        signalBars = rsrpToBars(rsrp),
-        timingAdvance = (dist / 78.12).roundToInt().coerceAtLeast(1)
-      )
-    }.sortedBy { it.distanceMeters }
+      if (tower.isLocationAvailable) {
+        val dist = CellTower.calculateDistanceMeters(currentLatitude, currentLongitude, tower.latitude, tower.longitude)
+        val bearing = CellTower.calculateBearingDegrees(currentLatitude, currentLongitude, tower.latitude, tower.longitude)
+        val rsrp = calculatePathLossRsrp(dist, tower.frequencyMhz)
+        val rssi = (rsrp + 28).coerceIn(-113, -51)
+        tower.copy(
+          distanceMeters = dist,
+          bearingDegrees = bearing,
+          rsrpDbm = rsrp,
+          rssiDbm = rssi,
+          signalBars = rsrpToBars(rsrp),
+          timingAdvance = (dist / 78.12).roundToInt().coerceAtLeast(1)
+        )
+      } else {
+        tower
+      }
+    }.sortedBy { if (it.isLocationAvailable) it.distanceMeters else Double.MAX_VALUE }
 
     _allNearbyTowers.value = updatedAll
-    _nearbySameProviderTowers.value = updatedAll.filter { it.carrierId == carrier.id }.sortedBy { it.distanceMeters }
+    _nearbySameProviderTowers.value = updatedAll.filter { it.carrierId == carrier.id }
     updateFilteredTowers()
 
     // Check for automatic cellular handover if a closer same-provider tower provides significantly better signal
@@ -687,29 +730,93 @@ class CellularRepository(private val context: Context) {
     }
   }
 
-  private fun setupHeadingSensor() {
-    val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-      ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ORIENTATION)
+  private var lastAccelerometer: FloatArray? = null
+  private var lastMagnetometer: FloatArray? = null
 
-    if (rotationSensor != null) {
-      sensorListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent?) {
-          if (event == null) return
-          if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+  private fun setupHeadingSensor() {
+    val sm = sensorManager ?: return
+
+    val rotationSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    val geomagneticSensor = sm.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
+    val accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    val magSensor = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+
+    sensorListener = object : SensorEventListener {
+      override fun onSensorChanged(event: SensorEvent?) {
+        if (event == null) return
+        when (event.sensor.type) {
+          Sensor.TYPE_ROTATION_VECTOR,
+          Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR -> {
             val rotationMatrix = FloatArray(9)
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-            val orientationAngles = FloatArray(3)
-            SensorManager.getOrientation(rotationMatrix, orientationAngles)
-            val azimuthDeg = (Math.toDegrees(orientationAngles[0].toDouble()) + 360.0) % 360.0
-            _deviceHeading.value = azimuthDeg.toFloat()
-          } else if (event.sensor.type == Sensor.TYPE_ORIENTATION) {
-            _deviceHeading.value = event.values[0]
+            processRotationMatrix(rotationMatrix)
+          }
+          Sensor.TYPE_ACCELEROMETER -> {
+            lastAccelerometer = event.values.clone()
+            calculateFromAccelMag()
+          }
+          Sensor.TYPE_MAGNETIC_FIELD -> {
+            lastMagnetometer = event.values.clone()
+            calculateFromAccelMag()
           }
         }
-
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
       }
-      sensorManager?.registerListener(sensorListener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    // Register rotation sensors if available
+    if (rotationSensor != null) {
+      sm.registerListener(sensorListener, rotationSensor, SensorManager.SENSOR_DELAY_UI)
+    }
+    if (geomagneticSensor != null) {
+      sm.registerListener(sensorListener, geomagneticSensor, SensorManager.SENSOR_DELAY_UI)
+    }
+    // Register physical hardware compass sensors as reliable universal fallback
+    if (accelSensor != null) {
+      sm.registerListener(sensorListener, accelSensor, SensorManager.SENSOR_DELAY_UI)
+    }
+    if (magSensor != null) {
+      sm.registerListener(sensorListener, magSensor, SensorManager.SENSOR_DELAY_UI)
+    }
+  }
+
+  private fun calculateFromAccelMag() {
+    val accel = lastAccelerometer ?: return
+    val mag = lastMagnetometer ?: return
+    val r = FloatArray(9)
+    val i = FloatArray(9)
+    if (SensorManager.getRotationMatrix(r, i, accel, mag)) {
+      processRotationMatrix(r)
+    }
+  }
+
+  private fun processRotationMatrix(rotationMatrix: FloatArray) {
+    val orientationAngles = FloatArray(3)
+    SensorManager.getOrientation(rotationMatrix, orientationAngles)
+
+    // Check pitch angle. If phone is held upright (> 45 deg tilt), remap coordinates to avoid gimbal flip
+    val pitch = Math.abs(orientationAngles[1])
+    val effectiveMatrix = if (pitch > Math.PI / 4) {
+      val remapped = FloatArray(9)
+      SensorManager.remapCoordinateSystem(rotationMatrix, SensorManager.AXIS_X, SensorManager.AXIS_Z, remapped)
+      remapped
+    } else {
+      rotationMatrix
+    }
+
+    SensorManager.getOrientation(effectiveMatrix, orientationAngles)
+    val rawAzimuthDeg = (Math.toDegrees(orientationAngles[0].toDouble()) + 360.0) % 360.0
+
+    // Smooth heading with circular low-pass filter to prevent jumpy jitter
+    val current = _deviceHeading.value
+    val diff = ((rawAzimuthDeg - current + 540.0) % 360.0) - 180.0
+    val smoothed = ((current + diff * 0.3) + 360.0) % 360.0
+    val newHeading = smoothed.toFloat()
+
+    _deviceHeading.value = newHeading
+    if (Math.abs(_userLocation.value.headingDegrees - newHeading) > 0.5f) {
+      _userLocation.value = _userLocation.value.copy(headingDegrees = newHeading)
     }
   }
 

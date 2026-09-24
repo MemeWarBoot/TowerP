@@ -73,22 +73,24 @@ fun MainScreen(viewModel: CellTowerViewModel) {
   var isDetailSheetOpen by remember { mutableStateOf(false) }
   var isMapLayerSheetOpen by remember { mutableStateOf(false) }
 
-  // Runtime Permissions Request
+  // Runtime Permissions Request (Supports both Precise GPS and General/Coarse Location)
   val permissionLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.RequestMultiplePermissions()
   ) { permissions ->
     val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+    val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
     val phoneGranted = permissions[Manifest.permission.READ_PHONE_STATE] == true
-    if (fineGranted || phoneGranted) {
+    if (fineGranted || coarseGranted || phoneGranted) {
       viewModel.onPermissionsGranted()
     }
   }
 
   LaunchedEffect(Unit) {
     val fineLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarseLocation = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
     val phoneState = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
 
-    if (fineLocation && phoneState) {
+    if (fineLocation || coarseLocation) {
       viewModel.onPermissionsGranted()
     } else {
       permissionLauncher.launch(
@@ -109,8 +111,13 @@ fun MainScreen(viewModel: CellTowerViewModel) {
     topBar = {
       TopBarAndCarrierSelector(
         activeCarrier = activeCarrier,
-        connectedTower = connectedTower,
+        selectedProviderIds = selectedProviderIds,
+        allProviders = Carrier.PRESETS,
+        onToggleProvider = { viewModel.toggleProvider(it) },
+        onSelectAllProviders = { viewModel.selectAllProviders() },
         onSelectCarrier = { viewModel.selectCarrier(it) },
+        connectedTower = connectedTower,
+        allTowersCount = allNearbyTowers.size,
         onScanClick = { viewModel.scanNetwork() },
         onOpenMapLayers = { isMapLayerSheetOpen = true },
         modifier = Modifier.statusBarsPadding()
@@ -260,7 +267,9 @@ fun MainScreen(viewModel: CellTowerViewModel) {
             onSelectTower = { viewModel.selectTower(it) },
             onStepCloser = { stepMeters -> viewModel.stepCloserToSelectedTower(stepMeters) },
             onToggleSimulation = { viewModel.toggleWalkSimulation() },
-            onOpenMap = { viewModel.setTab(AppViewTab.MAP) },
+            onOpenMap = {
+              selectedTower?.let { viewModel.locateTowerOnMap(it) } ?: viewModel.setTab(AppViewTab.MAP)
+            },
             distanceUnit = distanceUnit
           )
         }
@@ -283,6 +292,9 @@ fun MainScreen(viewModel: CellTowerViewModel) {
             },
             onMoveCloser = { tower ->
               viewModel.startMoveCloserTo(tower)
+            },
+            onLocateOnMap = { tower ->
+              viewModel.locateTowerOnMap(tower)
             },
             distanceUnit = distanceUnit
           )
@@ -348,6 +360,10 @@ fun MainScreen(viewModel: CellTowerViewModel) {
       },
       onStepCloser = { stepMeters ->
         viewModel.stepCloserToSelectedTower(stepMeters)
+      },
+      onLocateOnMap = { tower ->
+        viewModel.locateTowerOnMap(tower)
+        isDetailSheetOpen = false
       },
       distanceUnit = distanceUnit
     )

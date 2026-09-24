@@ -16,6 +16,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -44,11 +45,11 @@ fun InteractiveRadarMap(
   userLocation: UserLocation,
   connectedTower: CellTower?,
   nearbyTowers: List<CellTower>,
-  allTowers: List<CellTower>,
-  allProviders: List<Carrier>,
-  selectedProviderIds: Set<String>,
-  onToggleProvider: (String) -> Unit,
-  onSelectAllProviders: () -> Unit,
+  allTowers: List<CellTower> = emptyList(),
+  allProviders: List<Carrier> = emptyList(),
+  selectedProviderIds: Set<String> = emptySet(),
+  onToggleProvider: (String) -> Unit = {},
+  onSelectAllProviders: () -> Unit = {},
   selectedTower: CellTower?,
   viewportState: MapViewportState,
   deviceHeading: Float,
@@ -130,12 +131,26 @@ fun InteractiveRadarMap(
             }
           }
         }
-        .pointerInput(currentTowerScreenPositions) {
+        .pointerInput(currentTowerScreenPositions, viewportState, deviceHeading) {
           detectTapGestures { tapOffset ->
+            val center = Offset(size.width / 2f + viewportState.offsetX, size.height / 2f + viewportState.offsetY)
+            val rotationAngle = if (viewportState.isHeadingUp) -deviceHeading else 0f
+
+            // Un-rotate tapOffset around center by -rotationAngle to match unrotated screenPos
+            val angleRad = Math.toRadians((-rotationAngle).toDouble())
+            val cosA = cos(angleRad)
+            val sinA = sin(angleRad)
+            val dx = tapOffset.x - center.x
+            val dy = tapOffset.y - center.y
+            val unrotatedTap = Offset(
+              center.x + (dx * cosA - dy * sinA).toFloat(),
+              center.y + (dx * sinA + dy * cosA).toFloat()
+            )
+
             // Find if any tower was tapped within 40dp radius
             val hitRadiusPx = 36.dp.toPx()
             val tappedTower = currentTowerScreenPositions.firstOrNull { (_, screenPos) ->
-              (tapOffset - screenPos).getDistance() <= hitRadiusPx
+              (unrotatedTap - screenPos).getDistance() <= hitRadiusPx
             }
             if (tappedTower != null) {
               onTowerClick(tappedTower.first)
@@ -168,16 +183,18 @@ fun InteractiveRadarMap(
 
         // 1. Draw Range Rings & Circular Radar Grid
         if (viewportState.showRangeRings) {
-          drawRadarGrid(center, basePixelsPerMeter, textMeasurer, distanceUnit)
+          drawRadarGrid(center, basePixelsPerMeter, textMeasurer, distanceUnit, isTactical = mapLayerType == MapLayerType.TACTICAL_RADAR)
         }
 
-        // 2. Draw Radar Sweep Line
-        drawRadarSweep(center, basePixelsPerMeter * 2000f, radarSweepAngle)
+        // 2. Draw Radar Sweep Line (Tactical Radar view only)
+        if (mapLayerType == MapLayerType.TACTICAL_RADAR) {
+          drawRadarSweep(center, basePixelsPerMeter * 2000f, radarSweepAngle)
+        }
 
-        // 3. Compute and draw towers
+        // 3. Compute and draw towers with valid geographic coordinates
         val allTowers = mutableListOf<CellTower>()
-        connectedTower?.let { allTowers.add(it) }
-        allTowers.addAll(nearbyTowers)
+        connectedTower?.let { if (it.isLocationAvailable) allTowers.add(it) }
+        nearbyTowers.forEach { if (it.isLocationAvailable) allTowers.add(it) }
 
         val towerPositions = mutableListOf<Pair<CellTower, Offset>>()
 
@@ -192,8 +209,8 @@ fun InteractiveRadarMap(
           )
           towerPositions.add(tower to screenPos)
 
-          // Draw Sector Beams if enabled
-          if (viewportState.showSectorBeams) {
+          // Draw Sector Beams only in Tactical Radar view; removed on Satellite, Open Maps, Topo, Hybrid
+          if (viewportState.showSectorBeams && mapLayerType == MapLayerType.TACTICAL_RADAR) {
             drawTowerSectorLobes(screenPos, tower, basePixelsPerMeter)
           }
         }
@@ -255,11 +272,16 @@ fun InteractiveRadarMap(
           horizontalArrangement = Arrangement.spacedBy(6.dp),
           verticalAlignment = Alignment.CenterVertically
         ) {
-          // Cardinal Direction North Indicator
+          // Cardinal Direction North Indicator (Click to toggle Heading-Up / North-Up)
           Card(
+            onClick = onToggleHeadingUp,
             colors = CardDefaults.cardColors(containerColor = TechDarkSurface.copy(alpha = 0.9f)),
             shape = RoundedCornerShape(10.dp),
-            border = androidx.compose.foundation.BorderStroke(1.dp, TechDarkBorder)
+            border = androidx.compose.foundation.BorderStroke(
+              1.dp,
+              if (viewportState.isHeadingUp) CyanNeon else TechDarkBorder
+            ),
+            modifier = Modifier.testTag("map_north_indicator")
           ) {
             Row(
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -269,7 +291,9 @@ fun InteractiveRadarMap(
                 imageVector = Icons.Default.Navigation,
                 contentDescription = "North",
                 tint = if (viewportState.isHeadingUp) CyanNeon else AmberWarning,
-                modifier = Modifier.size(15.dp)
+                modifier = Modifier
+                  .size(15.dp)
+                  .rotate(if (viewportState.isHeadingUp) -deviceHeading else 0f)
               )
               Spacer(modifier = Modifier.width(4.dp))
               Text(
@@ -358,75 +382,70 @@ fun InteractiveRadarMap(
           )
         }
       }
+    }
 
-      // Provider Multi-Select Filter Bar
-      ProviderFilterBar(
-        allProviders = allProviders,
-        selectedProviderIds = selectedProviderIds,
-        allTowers = allTowers,
-        onToggleProvider = onToggleProvider,
-        onSelectAllProviders = onSelectAllProviders,
-        modifier = Modifier.fillMaxWidth()
-      )
-
-      // Connected Cell Tower Quick-Banner (Shows Cell ID, RSSI, Network Technology)
-      if (connectedTower != null) {
-        Surface(
-          onClick = onOpenConnectedTowerDetails,
-          color = TechDarkSurface.copy(alpha = 0.95f),
-          shape = RoundedCornerShape(12.dp),
-          border = androidx.compose.foundation.BorderStroke(1.2.dp, ElectricGreen.copy(alpha = 0.8f)),
+    // Connected Cell Tower Quick-Banner (Shows Cell ID, RSSI, Network Technology)
+    // Positioned at BottomStart with 76dp end clearance so zoom controls (+ / -) are never covered on Pixel 6a
+    if (connectedTower != null) {
+      Surface(
+        onClick = onOpenConnectedTowerDetails,
+        color = TechDarkSurface.copy(alpha = 0.95f),
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.2.dp, ElectricGreen.copy(alpha = 0.8f)),
+        modifier = Modifier
+          .align(Alignment.BottomStart)
+          .fillMaxWidth()
+          .padding(start = 14.dp, end = 76.dp, bottom = 12.dp)
+          .testTag("map_connected_tower_banner")
+      ) {
+        Row(
           modifier = Modifier
             .fillMaxWidth()
-            .testTag("map_connected_tower_banner")
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
         ) {
           Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f, fill = false)
           ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-              Box(
-                modifier = Modifier
-                  .size(10.dp)
-                  .clip(CircleShape)
-                  .background(ElectricGreen)
-              )
-              Column {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                  Text(
-                    text = "CONNECTED",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp),
-                    color = ElectricGreen,
-                    fontSize = 10.sp
-                  )
-                  Text(
-                    text = "Cell ID: ${connectedTower.cellId}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = CyanNeon,
-                    fontSize = 11.sp
-                  )
-                }
+            Box(
+              modifier = Modifier
+                .size(10.dp)
+                .clip(CircleShape)
+                .background(ElectricGreen)
+            )
+            Column {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                  text = "Tech: ${connectedTower.networkTechnologyDisplay} • ${connectedTower.operatorName}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = TextSecondaryDark,
+                  text = "CONNECTED",
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, letterSpacing = 0.8.sp),
+                  color = ElectricGreen,
+                  fontSize = 10.sp
+                )
+                Text(
+                  text = "Cell ID: ${connectedTower.cellId}",
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                  color = CyanNeon,
                   fontSize = 11.sp
                 )
               }
+              Text(
+                text = "${connectedTower.networkTechnologyDisplay} • ${connectedTower.operatorName} • ${connectedTower.locationSource.shortLabel}",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondaryDark,
+                fontSize = 10.sp,
+                maxLines = 1
+              )
             }
-
-            // Compact Dynamic Signal readout (RSSI)
-            CompactDynamicSignalBadge(
-              rssiDbm = connectedTower.rssiDbm,
-              networkTech = connectedTower.technology.displayName
-            )
           }
+
+          // Compact Dynamic Signal readout (RSSI)
+          CompactDynamicSignalBadge(
+            rssiDbm = connectedTower.rssiDbm,
+            networkTech = connectedTower.technology.displayName
+          )
         }
       }
     }
@@ -435,13 +454,13 @@ fun InteractiveRadarMap(
     Column(
       modifier = Modifier
         .align(Alignment.CenterEnd)
-        .padding(end = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+        .padding(end = 14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       IconButton(
         onClick = onZoomIn,
         modifier = Modifier
-          .size(46.dp)
+          .size(48.dp)
           .clip(CircleShape)
           .background(TechDarkSurfaceVariant)
           .testTag("map_zoom_in")
@@ -452,7 +471,7 @@ fun InteractiveRadarMap(
       IconButton(
         onClick = onZoomOut,
         modifier = Modifier
-          .size(46.dp)
+          .size(48.dp)
           .clip(CircleShape)
           .background(TechDarkSurfaceVariant)
           .testTag("map_zoom_out")
@@ -463,7 +482,7 @@ fun InteractiveRadarMap(
       IconButton(
         onClick = onResetToUser,
         modifier = Modifier
-          .size(46.dp)
+          .size(48.dp)
           .clip(CircleShape)
           .background(TechDarkSurfaceVariant)
           .testTag("map_recenter")
@@ -474,22 +493,28 @@ fun InteractiveRadarMap(
       IconButton(
         onClick = onToggleHeadingUp,
         modifier = Modifier
-          .size(46.dp)
+          .size(48.dp)
           .clip(CircleShape)
           .background(if (viewportState.isHeadingUp) CyanNeon.copy(alpha = 0.2f) else TechDarkSurfaceVariant)
+          .border(
+            1.5.dp,
+            if (viewportState.isHeadingUp) CyanNeon else TechDarkBorder,
+            CircleShape
+          )
           .testTag("map_toggle_heading")
       ) {
         Icon(
           Icons.Default.Explore,
           contentDescription = "Toggle Heading Mode",
-          tint = if (viewportState.isHeadingUp) CyanNeon else TextSecondaryDark
+          tint = if (viewportState.isHeadingUp) CyanNeon else TextSecondaryDark,
+          modifier = Modifier.rotate(if (viewportState.isHeadingUp) -deviceHeading else 0f)
         )
       }
 
       IconButton(
         onClick = onToggleRangeRings,
         modifier = Modifier
-          .size(46.dp)
+          .size(48.dp)
           .clip(CircleShape)
           .background(if (viewportState.showRangeRings) BlueRadar.copy(alpha = 0.2f) else TechDarkSurfaceVariant)
           .testTag("map_toggle_rings")
@@ -501,90 +526,7 @@ fun InteractiveRadarMap(
         )
       }
 
-      // Map Layer & Topo Switcher Floating Button
-      Surface(
-        onClick = {
-          showLayerSheet = true
-          onOpenLayerSelector()
-        },
-        shape = RoundedCornerShape(12.dp),
-        color = TechDarkSurface,
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, ElectricGreen),
-        shadowElevation = 6.dp,
-        modifier = Modifier.testTag("map_layer_button")
-      ) {
-        Column(
-          modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
-          horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-          Icon(
-            Icons.Default.Layers,
-            contentDescription = "Map Layers (Satellite, Topo, OSM)",
-            tint = ElectricGreen,
-            modifier = Modifier.size(20.dp)
-          )
-          Spacer(modifier = Modifier.height(2.dp))
-          Text(
-            "LAYERS",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold, fontSize = 8.sp),
-            color = ElectricGreen
-          )
-        }
-      }
-    }
-
-    // Mini Legend at bottom left of map with Provider Colors
-    Row(
-      modifier = Modifier
-        .align(Alignment.BottomStart)
-        .padding(14.dp)
-        .clip(RoundedCornerShape(8.dp))
-        .background(TechDarkSurface.copy(alpha = 0.95f))
-        .border(1.dp, TechDarkBorder, RoundedCornerShape(8.dp))
-        .padding(horizontal = 10.dp, vertical = 6.dp),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(ElectricGreen)
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("Serving", style = MaterialTheme.typography.labelSmall, color = TextPrimaryDark, fontSize = 10.sp)
-      }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(Color(0xFFEA0A8E))
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("T-Mo", style = MaterialTheme.typography.labelSmall, color = TextPrimaryDark, fontSize = 10.sp)
-      }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(Color(0xFFCD040B))
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("VZW", style = MaterialTheme.typography.labelSmall, color = TextPrimaryDark, fontSize = 10.sp)
-      }
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .size(8.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF00A8E0))
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-        Text("AT&T", style = MaterialTheme.typography.labelSmall, color = TextPrimaryDark, fontSize = 10.sp)
-      }
+      // Note: Floating Layers button and redundant bottom legend cleaned up for screen clarity
     }
 
     // Modal Bottom Sheet for Layer Selection & Unit Preference
@@ -643,12 +585,20 @@ private fun DrawScope.drawMapLayerTiles(
   // Determine slippy map zoom (zoom level 1.0f is approx zoom 15)
   val tileZoom = (15 + round(ln(zoomLevel.toDouble().coerceAtLeast(0.1)) / ln(2.0))).toInt().coerceIn(13, 17)
 
-  val centerTileX = MapTileManager.lonToTileX(userLng, tileZoom)
-  val centerTileY = MapTileManager.latToTileY(userLat, tileZoom)
+  // Calculate viewport center geographic coordinates accounting for pan offset
+  val centerEastMeters = (canvasSize.width / 2f - mapCenter.x) / pixelsPerMeter
+  val centerNorthMeters = -(canvasSize.height / 2f - mapCenter.y) / pixelsPerMeter
+  val viewLat = userLat + centerNorthMeters / 111139.0
+  val viewLng = userLng + centerEastMeters / (111139.0 * cos(Math.toRadians(userLat)))
 
-  // Draw 5x5 tile window around current view
-  for (dx in -2..2) {
-    for (dy in -2..2) {
+  val centerTileX = MapTileManager.lonToTileX(viewLng, tileZoom)
+  val centerTileY = MapTileManager.latToTileY(viewLat, tileZoom)
+
+  // Draw tile window around current view, only drawing tiles that intersect screen bounding circle
+  val diagonalRadius = hypot(canvasSize.width, canvasSize.height) / 2f
+
+  for (dx in -3..3) {
+    for (dy in -3..3) {
       val tileX = centerTileX + dx
       val tileY = centerTileY + dy
 
@@ -663,19 +613,26 @@ private fun DrawScope.drawMapLayerTiles(
       val tileWidth = (bottomRight.x - topLeft.x)
       val tileHeight = (bottomRight.y - topLeft.y)
 
-      if (tileWidth > 1f && tileHeight > 1f) {
+      val tileCenterX = (topLeft.x + bottomRight.x) / 2f
+      val tileCenterY = (topLeft.y + bottomRight.y) / 2f
+      val distFromCenter = hypot(tileCenterX - mapCenter.x, tileCenterY - mapCenter.y)
+
+      // Only draw tile if it is within bounding circle of canvas, ensuring full coverage at all rotation angles
+      val intersectsScreen = distFromCenter <= (diagonalRadius + max(tileWidth, tileHeight) * 1.5f)
+
+      if (tileWidth > 1f && tileHeight > 1f && intersectsScreen) {
         val tileBitmap = MapTileManager.getTile(layer, tileZoom, tileX, tileY, onTileLoaded)
         if (tileBitmap != null) {
           drawImage(
             image = tileBitmap,
             dstOffset = androidx.compose.ui.unit.IntOffset(topLeft.x.toInt(), topLeft.y.toInt()),
             dstSize = androidx.compose.ui.unit.IntSize(tileWidth.toInt(), tileHeight.toInt()),
-            alpha = if (layer == MapLayerType.SATELLITE || layer == MapLayerType.HYBRID) 0.85f else 0.95f
+            alpha = 1.0f
           )
         } else {
           // Placeholder styled for the layer while fetching
           val placeholderColor = when (layer) {
-            MapLayerType.SATELLITE, MapLayerType.HYBRID -> Color(0xFF14201E)
+            MapLayerType.SATELLITE, MapLayerType.HYBRID -> Color(0xFF111D1B)
             MapLayerType.TOPOGRAPHICAL -> Color(0xFF172421)
             MapLayerType.OPEN_STREET_MAP -> Color(0xFF1B232E)
             else -> TechDarkBg
@@ -694,13 +651,6 @@ private fun DrawScope.drawMapLayerTiles(
   if (layer == MapLayerType.TOPOGRAPHICAL) {
     drawTopographicalContours(mapCenter, pixelsPerMeter, canvasSize, textMeasurer, distanceUnit)
   }
-
-  // Subtle dark overlay to ensure cell tower markers, sectors, and beams remain ultra sharp & high contrast
-  drawRect(
-    color = TechDarkBg.copy(alpha = if (layer == MapLayerType.OPEN_STREET_MAP) 0.35f else 0.45f),
-    topLeft = Offset.Zero,
-    size = canvasSize
-  )
 }
 
 private fun DrawScope.drawTopographicalContours(
@@ -753,7 +703,8 @@ private fun DrawScope.drawRadarGrid(
   center: Offset,
   pixelsPerMeter: Float,
   textMeasurer: TextMeasurer,
-  distanceUnit: DistanceUnit
+  distanceUnit: DistanceUnit,
+  isTactical: Boolean = true
 ) {
   val ringsMeters = if (distanceUnit == DistanceUnit.IMPERIAL) {
     // 500 ft (152.4m), 1000 ft (304.8m), 2500 ft (762m), 1 mi (1609.34m), 2 mi (3218.69m)
@@ -784,20 +735,22 @@ private fun DrawScope.drawRadarGrid(
     )
   }
 
-  // Crosshairs
-  val maxRadius = 2000f * pixelsPerMeter
-  drawLine(
-    color = TechDarkBorder.copy(alpha = 0.5f),
-    start = Offset(center.x - maxRadius, center.y),
-    end = Offset(center.x + maxRadius, center.y),
-    strokeWidth = 1.dp.toPx()
-  )
-  drawLine(
-    color = TechDarkBorder.copy(alpha = 0.5f),
-    start = Offset(center.x, center.y - maxRadius),
-    end = Offset(center.x, center.y + maxRadius),
-    strokeWidth = 1.dp.toPx()
-  )
+  // Crosshairs (tactical radar mode only)
+  if (isTactical) {
+    val maxRadius = 2000f * pixelsPerMeter
+    drawLine(
+      color = TechDarkBorder.copy(alpha = 0.5f),
+      start = Offset(center.x - maxRadius, center.y),
+      end = Offset(center.x + maxRadius, center.y),
+      strokeWidth = 1.dp.toPx()
+    )
+    drawLine(
+      color = TechDarkBorder.copy(alpha = 0.5f),
+      start = Offset(center.x, center.y - maxRadius),
+      end = Offset(center.x, center.y + maxRadius),
+      strokeWidth = 1.dp.toPx()
+    )
+  }
 }
 
 private fun DrawScope.drawRadarSweep(center: Offset, radius: Float, angle: Float) {
@@ -1016,24 +969,22 @@ private fun DrawScope.drawUserMarker(
     style = Stroke(width = 2.dp.toPx())
   )
 
-  // Heading pointer cone (if not in heading-up mode)
-  if (!isHeadingUp) {
-    val coneAngle = 50f
-    val startAngle = (heading - coneAngle / 2f - 90f + 360f) % 360f
-    val coneRadius = 38.dp.toPx()
-    drawArc(
-      brush = Brush.radialGradient(
-        colors = listOf(CyanNeon.copy(alpha = 0.4f), Color.Transparent),
-        center = center,
-        radius = coneRadius
-      ),
-      startAngle = startAngle,
-      sweepAngle = coneAngle,
-      useCenter = true,
-      topLeft = Offset(center.x - coneRadius, center.y - coneRadius),
-      size = androidx.compose.ui.geometry.Size(coneRadius * 2f, coneRadius * 2f)
-    )
-  }
+  // Heading pointer cone pointing in direction of user orientation
+  val coneAngle = 52f
+  val startAngle = (heading - coneAngle / 2f - 90f + 360f) % 360f
+  val coneRadius = 40.dp.toPx()
+  drawArc(
+    brush = Brush.radialGradient(
+      colors = listOf(CyanNeon.copy(alpha = 0.45f), Color.Transparent),
+      center = center,
+      radius = coneRadius
+    ),
+    startAngle = startAngle,
+    sweepAngle = coneAngle,
+    useCenter = true,
+    topLeft = Offset(center.x - coneRadius, center.y - coneRadius),
+    size = androidx.compose.ui.geometry.Size(coneRadius * 2f, coneRadius * 2f)
+  )
 
   // Core user dot
   drawCircle(

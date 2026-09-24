@@ -22,7 +22,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,7 +50,7 @@ fun MoveCloserHUD(
   val scrollState = rememberScrollState()
 
   // Target tower selection fallback if none selected
-  val effectiveTarget = targetTower ?: nearbyTowers.minByOrNull { it.distanceMeters }
+  val effectiveTarget = targetTower ?: nearbyTowers.filter { it.isLocationAvailable }.minByOrNull { it.distanceMeters }
 
   Column(
     modifier = modifier
@@ -209,6 +211,8 @@ private fun DirectionalCompassDial(
     else -> "Turn ${(360f - relativeAngle).roundToInt()}° Left"
   }
 
+  val textMeasurer = rememberTextMeasurer()
+
   Card(
     colors = CardDefaults.cardColors(containerColor = TechDarkSurface),
     shape = RoundedCornerShape(20.dp),
@@ -265,6 +269,27 @@ private fun DirectionalCompassDial(
               start = start,
               end = end,
               strokeWidth = if (isMajor) 2.dp.toPx() else 1.dp.toPx()
+            )
+          }
+
+          // Rotating Cardinal Direction Letters (N, E, S, W)
+          val cardinals = listOf(0 to "N", 90 to "E", 180 to "S", 270 to "W")
+          cardinals.forEach { (deg, label) ->
+            val rad = Math.toRadians((deg - deviceHeading).toDouble())
+            val textDist = radius - 24.dp.toPx()
+            val textX = center.x + (textDist * sin(rad)).toFloat()
+            val textY = center.y - (textDist * cos(rad)).toFloat()
+            val textResult = textMeasurer.measure(
+              text = label,
+              style = androidx.compose.ui.text.TextStyle(
+                color = if (label == "N") ElectricGreen else CyanNeon,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold
+              )
+            )
+            drawText(
+              textLayoutResult = textResult,
+              topLeft = Offset(textX - textResult.size.width / 2f, textY - textResult.size.height / 2f)
             )
           }
 
@@ -362,6 +387,13 @@ private fun DirectionalCompassDial(
           )
         }
       }
+
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(
+        text = "HEADING: ${deviceHeading.roundToInt()}°  •  BEARING: ${towerBearing.roundToInt()}°",
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+        color = CyanNeon
+      )
     }
   }
 }

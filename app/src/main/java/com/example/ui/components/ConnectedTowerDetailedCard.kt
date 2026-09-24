@@ -73,17 +73,32 @@ fun ConnectedTowerDetailedCard(
           )
         }
 
-        Surface(
-          color = Color(tower.technology.badgeColorHex).copy(alpha = 0.2f),
-          shape = RoundedCornerShape(6.dp),
-          border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.technology.badgeColorHex))
-        ) {
-          Text(
-            text = tower.technology.displayName,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color(tower.technology.badgeColorHex),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-          )
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+          Surface(
+            color = Color(tower.technology.badgeColorHex).copy(alpha = 0.2f),
+            shape = RoundedCornerShape(6.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.technology.badgeColorHex))
+          ) {
+            Text(
+              text = tower.technology.displayName,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color(tower.technology.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+          }
+
+          Surface(
+            color = Color(tower.locationSource.badgeColorHex).copy(alpha = 0.2f),
+            shape = RoundedCornerShape(6.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.locationSource.badgeColorHex))
+          ) {
+            Text(
+              text = tower.locationSource.shortLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+              color = Color(tower.locationSource.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+          }
         }
       }
 
@@ -98,6 +113,12 @@ fun ConnectedTowerDetailedCard(
           text = "${tower.operatorName} • Band ${tower.primaryBand} • ${tower.frequencyMhz} MHz",
           style = MaterialTheme.typography.bodyMedium,
           color = TextSecondaryDark
+        )
+        Text(
+          text = "Coordinates: ${tower.coordinatesFormatted} • ${tower.locationSource.label}",
+          style = MaterialTheme.typography.bodySmall,
+          color = Color(tower.locationSource.badgeColorHex),
+          fontSize = 11.sp
         )
       }
 

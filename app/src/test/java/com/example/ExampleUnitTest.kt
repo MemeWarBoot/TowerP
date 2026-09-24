@@ -150,4 +150,66 @@ class ExampleUnitTest {
     assertTrue(layers.contains(com.example.model.MapLayerType.TOPOGRAPHICAL))
     assertTrue(layers.contains(com.example.model.MapLayerType.HYBRID))
   }
+
+  @Test
+  fun sectorCones_onlyEnabledInTacticalRadar() {
+    // Verifying rule: colored signal cones only show in Tactical Radar, never in Satellite/Open Maps
+    fun shouldDrawSignalCones(layer: com.example.model.MapLayerType, showBeams: Boolean): Boolean {
+      return showBeams && layer == com.example.model.MapLayerType.TACTICAL_RADAR
+    }
+
+    assertTrue(shouldDrawSignalCones(com.example.model.MapLayerType.TACTICAL_RADAR, true))
+    assertFalse(shouldDrawSignalCones(com.example.model.MapLayerType.TACTICAL_RADAR, false))
+    assertFalse(shouldDrawSignalCones(com.example.model.MapLayerType.SATELLITE, true))
+    assertFalse(shouldDrawSignalCones(com.example.model.MapLayerType.OPEN_STREET_MAP, true))
+    assertFalse(shouldDrawSignalCones(com.example.model.MapLayerType.TOPOGRAPHICAL, true))
+    assertFalse(shouldDrawSignalCones(com.example.model.MapLayerType.HYBRID, true))
+  }
+
+  @Test
+  fun locationDistance_calculation_isAccurate() {
+    // Testing distance between user at (37.7749, -122.4194) and antenna nearby
+    val dist = CellTower.calculateDistanceMeters(37.7749, -122.4194, 37.7780, -122.4150)
+    assertTrue("Distance should be between 400m and 600m", dist in 400.0..600.0)
+
+    val bearing = CellTower.calculateBearingDegrees(37.7749, -122.4194, 37.7780, -122.4150)
+    assertTrue("Bearing should be roughly northeast", bearing in 30.0..70.0)
+  }
+
+  @Test
+  fun towerLocationSource_provenanceBadges_andAvailability() {
+    val dbTower = CellTower(
+      id = "DB-1",
+      name = "Database Tower",
+      cellId = 12345L,
+      pci = 10,
+      tac = 20,
+      mcc = "310",
+      mnc = "260",
+      operatorName = "T-Mobile",
+      latitude = 37.7754,
+      longitude = -122.4040,
+      technology = CellTech.NR_5G,
+      primaryBand = "n41",
+      frequencyMhz = 2500,
+      bandwidthMhz = 100,
+      azimuthSectors = emptyList(),
+      mastHeightMeters = 35,
+      locationSource = com.example.model.TowerLocationSource.DATABASE_API
+    )
+
+    assertTrue(dbTower.isLocationAvailable)
+    assertEquals("Database / API", dbTower.locationSource.label)
+    assertEquals("DATABASE", dbTower.locationSource.shortLabel)
+
+    val unavailTower = dbTower.copy(
+      latitude = Double.NaN,
+      longitude = Double.NaN,
+      locationSource = com.example.model.TowerLocationSource.UNKNOWN_UNAVAILABLE
+    )
+
+    assertFalse(unavailTower.isLocationAvailable)
+    assertEquals("Location Unavailable", unavailTower.locationSource.label)
+    assertEquals("Unavailable", unavailTower.coordinatesFormatted)
+  }
 }

@@ -39,6 +39,7 @@ data class MapViewportState(
 class CellTowerViewModel(application: Application) : AndroidViewModel(application) {
 
   val repository = CellularRepository(application)
+  private val appPreferences = com.example.data.AppPreferences(application)
 
   val userLocation: StateFlow<UserLocation> = repository.userLocation
   val activeCarrier: StateFlow<Carrier> = repository.activeCarrier
@@ -56,22 +57,28 @@ class CellTowerViewModel(application: Application) : AndroidViewModel(applicatio
   private val _activeTab = MutableStateFlow(AppViewTab.MAP)
   val activeTab: StateFlow<AppViewTab> = _activeTab.asStateFlow()
 
-  private val _mapViewport = MutableStateFlow(MapViewportState())
+  private val _mapViewport = MutableStateFlow(
+    MapViewportState(
+      isHeadingUp = appPreferences.isHeadingUp(),
+      showRangeRings = appPreferences.isShowRangeRings(),
+      showSectorBeams = appPreferences.isShowSectorBeams()
+    )
+  )
   val mapViewport: StateFlow<MapViewportState> = _mapViewport.asStateFlow()
 
   private val _hasPermissions = MutableStateFlow(false)
   val hasPermissions: StateFlow<Boolean> = _hasPermissions.asStateFlow()
 
-  private val _filterOnly5G = MutableStateFlow(false)
+  private val _filterOnly5G = MutableStateFlow(appPreferences.getFilterOnly5G())
   val filterOnly5G: StateFlow<Boolean> = _filterOnly5G.asStateFlow()
 
-  private val _filterMaxDistanceMeters = MutableStateFlow(2500)
+  private val _filterMaxDistanceMeters = MutableStateFlow(appPreferences.getFilterMaxDistance())
   val filterMaxDistanceMeters: StateFlow<Int> = _filterMaxDistanceMeters.asStateFlow()
 
-  private val _mapLayerType = MutableStateFlow(MapLayerType.TACTICAL_RADAR)
+  private val _mapLayerType = MutableStateFlow(appPreferences.getMapLayerType())
   val mapLayerType: StateFlow<MapLayerType> = _mapLayerType.asStateFlow()
 
-  private val _distanceUnit = MutableStateFlow(DistanceUnit.METRIC)
+  private val _distanceUnit = MutableStateFlow(appPreferences.getDistanceUnit())
   val distanceUnit: StateFlow<DistanceUnit> = _distanceUnit.asStateFlow()
 
   private var simulationJob: Job? = null
@@ -129,27 +136,34 @@ class CellTowerViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun toggleFilter5G() {
-    _filterOnly5G.value = !_filterOnly5G.value
+    val newFilter = !_filterOnly5G.value
+    _filterOnly5G.value = newFilter
+    appPreferences.setFilterOnly5G(newFilter)
   }
 
   fun setMaxDistanceFilter(distance: Int) {
     _filterMaxDistanceMeters.value = distance
+    appPreferences.setFilterMaxDistance(distance)
   }
 
   fun setMapLayer(layer: MapLayerType) {
     _mapLayerType.value = layer
+    appPreferences.setMapLayerType(layer)
   }
 
   fun setDistanceUnit(unit: DistanceUnit) {
     _distanceUnit.value = unit
+    appPreferences.setDistanceUnit(unit)
   }
 
   fun toggleDistanceUnit() {
-    _distanceUnit.value = if (_distanceUnit.value == DistanceUnit.METRIC) {
+    val newUnit = if (_distanceUnit.value == DistanceUnit.METRIC) {
       DistanceUnit.IMPERIAL
     } else {
       DistanceUnit.METRIC
     }
+    _distanceUnit.value = newUnit
+    appPreferences.setDistanceUnit(newUnit)
   }
 
   fun clearHandoverMessage() {
@@ -189,21 +203,27 @@ class CellTowerViewModel(application: Application) : AndroidViewModel(applicatio
   }
 
   fun toggleHeadingUp() {
+    val newHdg = !_mapViewport.value.isHeadingUp
     _mapViewport.value = _mapViewport.value.copy(
-      isHeadingUp = !_mapViewport.value.isHeadingUp
+      isHeadingUp = newHdg
     )
+    appPreferences.setHeadingUp(newHdg)
   }
 
   fun toggleRangeRings() {
+    val newRings = !_mapViewport.value.showRangeRings
     _mapViewport.value = _mapViewport.value.copy(
-      showRangeRings = !_mapViewport.value.showRangeRings
+      showRangeRings = newRings
     )
+    appPreferences.setShowRangeRings(newRings)
   }
 
   fun toggleSectorBeams() {
+    val newBeams = !_mapViewport.value.showSectorBeams
     _mapViewport.value = _mapViewport.value.copy(
-      showSectorBeams = !_mapViewport.value.showSectorBeams
+      showSectorBeams = newBeams
     )
+    appPreferences.setShowSectorBeams(newBeams)
   }
 
   fun setMapLayerType(layerType: MapLayerType) {
@@ -214,6 +234,17 @@ class CellTowerViewModel(application: Application) : AndroidViewModel(applicatio
   fun startMoveCloserTo(tower: CellTower) {
     repository.selectTower(tower)
     _activeTab.value = AppViewTab.MOVE_CLOSER
+  }
+
+  fun locateTowerOnMap(tower: CellTower) {
+    repository.selectTower(tower)
+    _mapViewport.value = _mapViewport.value.copy(
+      isHeadingUp = true,
+      offsetX = 0f,
+      offsetY = 0f
+    )
+    appPreferences.setHeadingUp(true)
+    _activeTab.value = AppViewTab.MAP
   }
 
   fun stepCloserToSelectedTower(stepMeters: Double = 50.0) {

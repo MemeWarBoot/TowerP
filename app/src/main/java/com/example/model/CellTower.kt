@@ -2,6 +2,38 @@ package com.example.model
 
 import kotlin.math.*
 
+enum class TowerLocationSource(
+  val label: String,
+  val shortLabel: String,
+  val badgeColorHex: Long,
+  val description: String
+) {
+  DIRECT_DEVICE(
+    "Direct Hardware",
+    "HARDWARE",
+    0xFF00E676,
+    "Device hardware / base station coordinates"
+  ),
+  DATABASE_API(
+    "Database / API",
+    "DATABASE",
+    0xFF00E5FF,
+    "Resolved from telecom infrastructure database (OpenStreetMap Telecom / Overpass)"
+  ),
+  ESTIMATED(
+    "RF Propagation Estimate",
+    "ESTIMATED",
+    0xFFFFB300,
+    "Estimated from timing advance and RF signal propagation model"
+  ),
+  UNKNOWN_UNAVAILABLE(
+    "Location Unavailable",
+    "UNAVAILABLE",
+    0xFF9E9E9E,
+    "Cellular identifiers detected by modem, but geographic coordinates are unresolved"
+  )
+}
+
 data class CellTower(
   val id: String,
   val name: String,
@@ -31,8 +63,25 @@ data class CellTower(
   val carrierId: String = "tmobile",
   val coverageRadiusMeters: Double = 1200.0,
   val estimatedSpeedMbps: Int = 180,
-  val addressOrSiteDesc: String = "Macro Site #$cellId"
+  val addressOrSiteDesc: String = "Macro Site #$cellId",
+  val locationSource: TowerLocationSource = TowerLocationSource.UNKNOWN_UNAVAILABLE,
+  val arfcn: Int = 0
 ) {
+
+  val isLocationAvailable: Boolean
+    get() = locationSource != TowerLocationSource.UNKNOWN_UNAVAILABLE &&
+            !latitude.isNaN() && !longitude.isNaN() &&
+            (abs(latitude) > 0.0001 || abs(longitude) > 0.0001)
+
+  val locationSourceFormatted: String
+    get() = locationSource.label
+
+  val coordinatesFormatted: String
+    get() = if (isLocationAvailable) {
+      String.format(java.util.Locale.US, "%.5f°, %.5f°", latitude, longitude)
+    } else {
+      "Unavailable"
+    }
 
   val networkTechnologyDisplay: String
     get() = when (technology) {

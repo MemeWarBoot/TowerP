@@ -3,8 +3,10 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -28,9 +30,12 @@ fun TowerDetailSheet(
   onDismiss: () -> Unit,
   onMoveCloser: (CellTower) -> Unit,
   onStepCloser: (Double) -> Unit,
+  onLocateOnMap: ((CellTower) -> Unit)? = null,
   distanceUnit: DistanceUnit = DistanceUnit.METRIC,
   modifier: Modifier = Modifier
 ) {
+  val scrollState = rememberScrollState()
+
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     containerColor = TechDarkSurface,
@@ -49,6 +54,7 @@ fun TowerDetailSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(scrollState)
         .padding(horizontal = 20.dp, vertical = 8.dp)
         .padding(bottom = 32.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -69,7 +75,7 @@ fun TowerDetailSheet(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-              text = if (tower.isConnected) "SERVING CELL TOWER" else "NEARBY SAME PROVIDER",
+              text = if (tower.isConnected) "SERVING CELL TOWER" else "NEARBY CARRIER TOWER",
               style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
               color = if (tower.isConnected) ElectricGreen else CyanNeon
             )
@@ -90,17 +96,32 @@ fun TowerDetailSheet(
           )
         }
 
-        Surface(
-          color = Color(tower.technology.badgeColorHex).copy(alpha = 0.15f),
-          shape = RoundedCornerShape(8.dp),
-          border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.technology.badgeColorHex))
-        ) {
-          Text(
-            text = tower.technology.displayName,
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-            color = Color(tower.technology.badgeColorHex),
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-          )
+        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Surface(
+            color = Color(tower.technology.badgeColorHex).copy(alpha = 0.15f),
+            shape = RoundedCornerShape(8.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.technology.badgeColorHex))
+          ) {
+            Text(
+              text = tower.technology.displayName,
+              style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+              color = Color(tower.technology.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+          }
+
+          Surface(
+            color = Color(tower.locationSource.badgeColorHex).copy(alpha = 0.15f),
+            shape = RoundedCornerShape(6.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.locationSource.badgeColorHex))
+          ) {
+            Text(
+              text = tower.locationSource.shortLabel,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+              color = Color(tower.locationSource.badgeColorHex),
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+          }
         }
       }
 
@@ -120,21 +141,74 @@ fun TowerDetailSheet(
             Spacer(modifier = Modifier.width(10.dp))
             Column {
               Text("Proximity", style = MaterialTheme.typography.labelSmall, color = TextMutedDark)
-              Text(
-                "${distanceUnit.formatDistance(tower.distanceMeters)} (${tower.cardinalDirection})",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = TextPrimaryDark
-              )
+              if (tower.isLocationAvailable) {
+                Text(
+                  "${distanceUnit.formatDistance(tower.distanceMeters)} (${tower.cardinalDirection})",
+                  style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                  color = TextPrimaryDark
+                )
+              } else {
+                Text(
+                  "Coordinates Unavailable",
+                  style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                  color = AmberWarning
+                )
+              }
             }
           }
 
           Column(horizontalAlignment = Alignment.End) {
-            Text("Est. Walking Time", style = MaterialTheme.typography.labelSmall, color = TextMutedDark)
+            Text("Walking Estimate", style = MaterialTheme.typography.labelSmall, color = TextMutedDark)
             Text(
-              "~${tower.estimatedWalkingTimeMinutes} min walk",
+              if (tower.isLocationAvailable) "~${tower.estimatedWalkingTimeMinutes} min walk" else "N/A",
               style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
               color = TextSecondaryDark
             )
+          }
+        }
+      }
+
+      // Location Source & Provenance
+      Surface(
+        color = TechDarkBg,
+        shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Color(tower.locationSource.badgeColorHex).copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "LOCATION PROVENANCE",
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
+              color = Color(tower.locationSource.badgeColorHex)
+            )
+            Text(
+              text = tower.locationSource.label,
+              style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+              color = Color(tower.locationSource.badgeColorHex)
+            )
+          }
+
+          Text(
+            text = tower.locationSource.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondaryDark,
+            fontSize = 11.sp
+          )
+
+          HorizontalDivider(color = TechDarkBorder, thickness = 0.8.dp)
+
+          DetailRow("Geographic Coordinates", tower.coordinatesFormatted)
+          DetailRow("Infrastructure Site", tower.addressOrSiteDesc)
+          if (tower.arfcn > 0) {
+            DetailRow("Carrier Channel (ARFCN)", tower.arfcn.toString())
           }
         }
       }
@@ -229,6 +303,23 @@ fun TowerDetailSheet(
         horizontalArrangement = Arrangement.spacedBy(10.dp)
       ) {
         if (!tower.isConnected) {
+          if (tower.isLocationAvailable && onLocateOnMap != null) {
+            OutlinedButton(
+              onClick = {
+                onLocateOnMap(tower)
+                onDismiss()
+              },
+              shape = RoundedCornerShape(12.dp),
+              colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanNeon),
+              border = androidx.compose.foundation.BorderStroke(1.dp, TechDarkBorder),
+              modifier = Modifier.height(50.dp)
+            ) {
+              Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Locate", fontWeight = FontWeight.Bold)
+            }
+          }
+
           Button(
             onClick = {
               onMoveCloser(tower)
@@ -256,15 +347,37 @@ fun TowerDetailSheet(
             Text(distanceUnit.formatStepButton(50.0))
           }
         } else {
-          Button(
-            onClick = onDismiss,
-            colors = ButtonDefaults.buttonColors(containerColor = ElectricGreen),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth().height(50.dp)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
           ) {
-            Icon(Icons.Default.Check, contentDescription = null, tint = TechDarkBg)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Active Serving Tower", color = TechDarkBg, fontWeight = FontWeight.Bold)
+            if (tower.isLocationAvailable && onLocateOnMap != null) {
+              OutlinedButton(
+                onClick = {
+                  onLocateOnMap(tower)
+                  onDismiss()
+                },
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanNeon),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TechDarkBorder),
+                modifier = Modifier.weight(1f).height(50.dp)
+              ) {
+                Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Locate on Map", fontWeight = FontWeight.Bold)
+              }
+            }
+
+            Button(
+              onClick = onDismiss,
+              colors = ButtonDefaults.buttonColors(containerColor = ElectricGreen),
+              shape = RoundedCornerShape(12.dp),
+              modifier = Modifier.weight(1f).height(50.dp)
+            ) {
+              Icon(Icons.Default.Check, contentDescription = null, tint = TechDarkBg)
+              Spacer(modifier = Modifier.width(8.dp))
+              Text("Serving Tower", color = TechDarkBg, fontWeight = FontWeight.Bold)
+            }
           }
         }
       }
